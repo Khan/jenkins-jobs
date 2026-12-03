@@ -148,8 +148,10 @@ def _dispatch(Map args) {
 
 // Thrown when GitHub tells us we're rate limited.  _pollUntilComplete fails
 // the build on this right away rather than retrying: the limit can take up
-// to an hour to reset, and quietly waiting that out would stall the deploy
-// queue with no sign of what's wrong.
+// to an hour to reset, and quietly waiting that out would leave the build
+// hanging with no sign of what's wrong.  Failing puts the cause in the build
+// output.  (Later builds will fail the same way until the limit resets;
+// moving to a GitHub App token, INFRA-11392, is what raises the limit.)
 class GithubRateLimitedException extends Exception {
     GithubRateLimitedException(String msg) { super(msg) }
 }
@@ -176,8 +178,8 @@ String _header(def response, String name) {
 //
 // Throws GithubRateLimitedException if we're rate limited, and a plain
 // exception on any other non-success status.
-def _conditionalGet(String url, String token, String etag) {
-    def headers = _githubApiHeaders(token)
+def _conditionalGet(String url, String githubToken, String etag) {
+    def headers = _githubApiHeaders(githubToken)
     if (etag) {
         headers += [[name: "If-None-Match", value: etag]]
     }
@@ -229,18 +231,19 @@ def _conditionalGet(String url, String token, String etag) {
 // `cache` holds the ETags and the state from the previous call, and is
 // updated in place.  We poll with conditional requests, so a poll where
 // nothing changed costs no rate limit; see _conditionalGet.
-def _fetchRunState(String repo, String runId, String token, Map cache) {
+def _fetchRunState(String repo, String runId, String githubToken,
+                   Map cache) {
     def apiRun = "https://api.github.com/repos/${repo}/actions/runs/${runId}"
 
     def run = _conditionalGet("${apiRun}?exclude_pull_requests=true",
-                              token, cache.runEtag)
+                              githubToken, cache.runEtag)
     if (run.status == 200) {
         cache.runEtag = run.etag
         cache.run = [status: run.body.status, conclusion: run.body.conclusion]
     }
 
     def jobsUrl = "${apiRun}/jobs?per_page=${JOBS_PER_PAGE}"
-    def jobsPage = _conditionalGet(jobsUrl, token, cache.jobsEtag)
+    def jobsPage = _conditionalGet(jobsUrl, githubToken, cache.jobsEtag)
     if (jobsPage.status == 200) {
         def jobs = jobsPage.body.jobs ?: []
         // We only keep an ETag for the first page.  When it changes, we
@@ -248,7 +251,8 @@ def _fetchRunState(String repo, String runId, String token, Map cache) {
         // jobs, so this almost never costs anything.
         int total = jobsPage.body.total_count ?: 0
         for (int page = 2; (page - 1) * JOBS_PER_PAGE < total; page++) {
-            def more = _conditionalGet("${jobsUrl}&page=${page}", token, null)
+            def more = _conditionalGet("${jobsUrl}&page=${page}",
+                                       githubToken, null)
             jobs += (more.body.jobs ?: [])
         }
         cache.jobsEtag = jobsPage.etag
