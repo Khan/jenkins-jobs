@@ -146,17 +146,122 @@ def _dispatch(Map args) {
     return runId
 }
 
-// Fetch a run's own status/conclusion plus the status/conclusion of each of
-// its jobs.  Returns the parsed JSON: a map with `status`, `conclusion`, and
-// `jobs` (a list of maps with `name`, `status`, and `conclusion`).
+// Thrown when GitHub tells us we're rate limited.  _pollUntilComplete fails
+// the build on this right away rather than retrying: the limit can take up
+// to an hour to reset, and quietly waiting that out would leave the build
+// hanging with no sign of what's wrong.  Failing puts the cause in the build
+// output.  (Later builds will fail the same way until the limit resets;
+// moving to a GitHub App token, INFRA-11392, is what raises the limit.)
+class GithubRateLimitedException extends Exception {
+    GithubRateLimitedException(String msg) { super(msg) }
+}
+
+// How many jobs we ask for per page of a run's jobs list (GitHub's max).
+@Field JOBS_PER_PAGE = 100
+
+// The value of the named response header, or null.  Header names are
+// case-insensitive, and GitHub sends them lowercased over some transports.
+@NonCPS
+String _header(def response, String name) {
+    for (def entry in (response.headers ?: [:]).entrySet()) {
+        if (entry.key?.equalsIgnoreCase(name) && entry.value) {
+            return entry.value[0]
+        }
+    }
+    return null
+}
+
+// GET a GitHub API URL, conditionally if we have an ETag for it from an
+// earlier response.  Returns a map with `status` (200 or 304), `etag`, and,
+// on a 200, `body` (the parsed JSON).  GitHub doesn't count a 304 against
+// the rate limit, so polling something that hasn't changed is free.
 //
-// We go through `gh` rather than the API directly so we don't have to
-// paginate the jobs list ourselves.  Note that gh uses "" rather than null
-// for a conclusion that doesn't exist yet, so `?:` works on both.
-def _fetchRunState(String repo, String runId) {
-    def json = exec.outputOf(["gh", "run", "view", runId, "-R", repo,
-                              "--json", "status,conclusion,jobs"])
-    return new JsonSlurperClassic().parseText(json)
+// Throws GithubRateLimitedException if we're rate limited, and a plain
+// exception on any other non-success status.
+def _conditionalGet(String url, String githubToken, String etag) {
+    def headers = _githubApiHeaders(githubToken)
+    if (etag) {
+        headers += [[name: "If-None-Match", value: etag]]
+    }
+    def response = httpRequest(
+        customHeaders: headers,
+        httpMode: "GET",
+        url: url,
+        // We handle every status ourselves, below.
+        validResponseCodes: "100:599",
+        // We call this every POLL_INTERVAL_SECONDS; don't log each request.
+        quiet: true)
+    int status = response.status
+
+    if (status == 304) {
+        return [status: 304, etag: etag]
+    }
+    if (status == 200) {
+        return [status: 200,
+                etag: _header(response, "ETag"),
+                body: new JsonSlurperClassic().parseText(response.content)]
+    }
+
+    String content = response.content ?: ""
+    // GitHub reports both the primary and the secondary rate limit as a 403
+    // or 429.  Exhausting the primary limit sets x-ratelimit-remaining to 0;
+    // the secondary limit only says so in the message.
+    if ((status == 403 || status == 429) &&
+            (_header(response, "X-RateLimit-Remaining") == "0" ||
+             content.toLowerCase().contains("rate limit"))) {
+        String reset = _header(response, "X-RateLimit-Reset")
+        String resetAt = (reset ==~ /\d+/
+                          ? new Date(reset.toLong() * 1000).format(
+                              "yyyy-MM-dd HH:mm:ss Z")
+                          : "unknown")
+        throw new GithubRateLimitedException(
+            "HTTP ${status} from ${url}: ${content}\n" +
+            "(x-ratelimit-used: ${_header(response, 'X-RateLimit-Used')}, " +
+            "x-ratelimit-limit: ${_header(response, 'X-RateLimit-Limit')}, " +
+            "resets at: ${resetAt})")
+    }
+    throw new Exception("HTTP ${status} from ${url}: ${content}")
+}
+
+// Fetch a run's own status/conclusion plus the status/conclusion of each of
+// its jobs.  Returns a map with `status`, `conclusion`, and `jobs` (a list of
+// maps with `name`, `status`, and `conclusion`).  `conclusion` is null until
+// the run or job completes.
+//
+// `cache` holds the ETags and the state from the previous call, and is
+// updated in place.  We poll with conditional requests, so a poll where
+// nothing changed costs no rate limit; see _conditionalGet.
+def _fetchRunState(String repo, String runId, String githubToken,
+                   Map cache) {
+    def apiRun = "https://api.github.com/repos/${repo}/actions/runs/${runId}"
+
+    def run = _conditionalGet("${apiRun}?exclude_pull_requests=true",
+                              githubToken, cache.runEtag)
+    if (run.status == 200) {
+        cache.runEtag = run.etag
+        cache.run = [status: run.body.status, conclusion: run.body.conclusion]
+    }
+
+    def jobsUrl = "${apiRun}/jobs?per_page=${JOBS_PER_PAGE}"
+    def jobsPage = _conditionalGet(jobsUrl, githubToken, cache.jobsEtag)
+    if (jobsPage.status == 200) {
+        def jobs = jobsPage.body.jobs ?: []
+        // We only keep an ETag for the first page.  When it changes, we
+        // refetch the rest unconditionally; runs rarely have more than 100
+        // jobs, so this almost never costs anything.
+        int total = jobsPage.body.total_count ?: 0
+        for (int page = 2; (page - 1) * JOBS_PER_PAGE < total; page++) {
+            def more = _conditionalGet("${jobsUrl}&page=${page}",
+                                       githubToken, null)
+            jobs += (more.body.jobs ?: [])
+        }
+        cache.jobsEtag = jobsPage.etag
+        cache.jobs = jobs.collect { job ->
+            [name: job.name, status: job.status, conclusion: job.conclusion]
+        }
+    }
+
+    return cache.run + [jobs: cache.jobs]
 }
 
 // Render a run's state as a header line plus one line per job.  This is both
@@ -212,7 +317,7 @@ def _wait(String repo, String runId, String githubToken) {
         // while we're reporting its failure).
         def runState = [completed: false]
         try {
-            _pollUntilComplete(repo, runId, runState)
+            _pollUntilComplete(repo, runId, githubToken, runState)
         } catch (e) {
             // An abort usually reaches us as a FlowInterruptedException, but
             // one that lands mid-`sh` can surface as the command failing
@@ -274,17 +379,29 @@ def _cancelRun(String repo, String runId) {
 // The polling loop for _wait: returns once the run succeeds, and fails the
 // build once it completes any other way.  Sets `runState.completed` as soon
 // as we see the run complete, before we report on it.
-def _pollUntilComplete(String repo, String runId, Map runState) {
+def _pollUntilComplete(String repo, String runId, String githubToken,
+                       Map runState) {
     String lastRendered = null
     def failures = 0
+    // ETags and last-seen state, for _fetchRunState's conditional requests.
+    def cache = [:]
     while (true) {
         def state = null
         try {
-            state = _fetchRunState(repo, runId)
+            state = _fetchRunState(repo, runId, githubToken, cache)
         } catch (FlowInterruptedException e) {
             // Don't treat an abort or timeout as a failed poll: the
             // build is being interrupted, so let _wait cancel the run.
             throw e
+        } catch (GithubRateLimitedException e) {
+            // Retrying won't help until the limit resets, which can take
+            // up to an hour, so fail now and say why.  The run itself keeps
+            // going on GitHub.
+            notify.rethrowIfAborted(e)
+            notify.fail("Rate limited by the GitHub API while polling " +
+                        "GitHub Actions run " + runUrl(repo, runId) +
+                        ".  The run keeps going on GitHub; check its result " +
+                        "there.\n\n" + e.getMessage(), e)
         } catch (e) {
             notify.rethrowIfAborted(e)
             failures++

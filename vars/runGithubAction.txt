@@ -10,6 +10,15 @@ Usage:
        inputs: [key: "val"],  // optional workflow_dispatch inputs
    )
 
+While waiting, it polls the run and its jobs every 20 seconds with
+conditional requests (If-None-Match with the last ETag).  GitHub doesn't
+count a 304 Not Modified response against the API rate limit, so a poll
+where nothing changed is free.
+
+If GitHub says we're rate limited, the build fails right away with the
+rate-limit details, instead of retrying or waiting for the limit to
+reset.  The GitHub run itself keeps going; check its result on GitHub.
+
 If the Jenkins build is interrupted while waiting on the run (a user
 abort, a buildmaster /stop, or an enclosing timeout), the GitHub run is
 cancelled with `gh run cancel` before the interruption is rethrown, so
