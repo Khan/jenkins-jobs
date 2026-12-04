@@ -10,10 +10,12 @@ Usage:
        inputs: [key: "val"],  // optional workflow_dispatch inputs
    )
 
-While waiting, it polls the run and its jobs every 20 seconds with
-conditional requests (If-None-Match with the last ETag).  GitHub doesn't
+While waiting, it polls the run's status every 20 seconds with a
+conditional request (If-None-Match with the last ETag).  GitHub doesn't
 count a 304 Not Modified response against the API rate limit, so a poll
-where nothing changed is free.
+where nothing changed is free.  It doesn't fetch the run's jobs; follow
+the run link for those.  (GitHub's jobs endpoint is slow, and times out
+with a 502 when Actions is degraded.)
 
 If GitHub says we're rate limited, the build fails right away with the
 rate-limit details, instead of retrying or waiting for the limit to
