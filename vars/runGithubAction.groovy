@@ -156,9 +156,6 @@ class GithubRateLimitedException extends Exception {
     GithubRateLimitedException(String msg) { super(msg) }
 }
 
-// How many jobs we ask for per page of a run's jobs list (GitHub's max).
-@Field JOBS_PER_PAGE = 100
-
 // The value of the named response header, or null.  Header names are
 // case-insensitive, and GitHub sends them lowercased over some transports.
 @NonCPS
@@ -223,77 +220,40 @@ def _conditionalGet(String url, String githubToken, String etag) {
     throw new Exception("HTTP ${status} from ${url}: ${content}")
 }
 
-// Fetch a run's own status/conclusion plus the status/conclusion of each of
-// its jobs.  Returns a map with `status`, `conclusion`, and `jobs` (a list of
-// maps with `name`, `status`, and `conclusion`).  `conclusion` is null until
-// the run or job completes.
+// Fetch a run's status and conclusion.  Returns a map with `status` and
+// `conclusion` (null until the run completes).
 //
-// `cache` holds the ETags and the state from the previous call, and is
-// updated in place.  We poll with conditional requests, so a poll where
+// We don't fetch the run's jobs: a deployer who wants them can follow the
+// run link.  The jobs endpoint is also much slower than the run's, and when
+// GitHub Actions is degraded it's the one that times out (a 502 after about
+// 10 seconds) while the run's still answers.
+//
+// `cache` holds the ETag and the state from the previous call, and is
+// updated in place.  We poll with a conditional request, so a poll where
 // nothing changed costs no rate limit; see _conditionalGet.
 def _fetchRunState(String repo, String runId, String githubToken,
                    Map cache) {
-    def apiRun = "https://api.github.com/repos/${repo}/actions/runs/${runId}"
-
-    def run = _conditionalGet("${apiRun}?exclude_pull_requests=true",
-                              githubToken, cache.runEtag)
+    def run = _conditionalGet(
+        "https://api.github.com/repos/${repo}/actions/runs/${runId}" +
+            "?exclude_pull_requests=true",
+        githubToken, cache.runEtag)
     if (run.status == 200) {
         cache.runEtag = run.etag
         cache.run = [status: run.body.status, conclusion: run.body.conclusion]
     }
-
-    def jobsUrl = "${apiRun}/jobs?per_page=${JOBS_PER_PAGE}"
-    def jobsPage = _conditionalGet(jobsUrl, githubToken, cache.jobsEtag)
-    if (jobsPage.status == 200) {
-        def jobs = jobsPage.body.jobs ?: []
-        // We only keep an ETag for the first page.  When it changes, we
-        // refetch the rest unconditionally; runs rarely have more than 100
-        // jobs, so this almost never costs anything.
-        int total = jobsPage.body.total_count ?: 0
-        for (int page = 2; (page - 1) * JOBS_PER_PAGE < total; page++) {
-            def more = _conditionalGet("${jobsUrl}&page=${page}",
-                                       githubToken, null)
-            jobs += (more.body.jobs ?: [])
-        }
-        cache.jobsEtag = jobsPage.etag
-        cache.jobs = jobs.collect { job ->
-            [name: job.name, status: job.status, conclusion: job.conclusion]
-        }
-    }
-
-    return cache.run + [jobs: cache.jobs]
+    return cache.run
 }
 
-// Render a run's state as a header line plus one line per job.  This is both
-// what we print and the value we diff against the previous poll, so it must
-// not include anything that changes on its own (elapsed times, say) or we'd
-// print every time around the loop.
+// Render a run's state as one line.  This is both what we print and the
+// value we diff against the previous poll, so it must not include anything
+// that changes on its own (elapsed times, say) or we'd print every time
+// around the loop.
 String _renderRunState(String runId, def state) {
     String rendered = "GitHub Actions run " + runId + ": " + state.status
     if (state.conclusion) {
         rendered += " (" + state.conclusion + ")"
     }
-    for (job in (state.jobs ?: [])) {
-        // A finished job shows its conclusion (success/failure/...), one
-        // still going shows its status (queued/in_progress).
-        rendered += "\n  [" + (job.conclusion ?: job.status) + "] " + job.name
-    }
     return rendered
-}
-
-// The jobs of a completed run that didn't succeed, as "name (conclusion)"
-// strings, so a failure message says what broke and not just that something
-// did.  Skipped jobs are normal (a matrix leg that wasn't needed), so they
-// don't count as failures here.
-def _failedJobs(def state) {
-    def failed = []
-    for (job in (state.jobs ?: [])) {
-        if (job.conclusion && job.conclusion != "success"
-                && job.conclusion != "skipped") {
-            failed += "${job.name} (${job.conclusion})"
-        }
-    }
-    return failed
 }
 
 // Wait for a GitHub Actions workflow run to complete.
@@ -383,7 +343,7 @@ def _pollUntilComplete(String repo, String runId, String githubToken,
                        Map runState) {
     String lastRendered = null
     def failures = 0
-    // ETags and last-seen state, for _fetchRunState's conditional requests.
+    // ETag and last-seen state, for _fetchRunState's conditional request.
     def cache = [:]
     while (true) {
         def state = null
@@ -429,11 +389,9 @@ def _pollUntilComplete(String repo, String runId, String githubToken,
             if (state.conclusion == "success") {
                 return
             }
-            def failed = _failedJobs(state)
             notify.fail("GitHub Actions workflow ${state.conclusion}: " +
                         runUrl(repo, runId) +
-                        (failed ? "\n\nFailed jobs:\n" + failed.join("\n")
-                                : ""))
+                        "\n\nSee the run for which jobs failed.")
         }
 
         sleep(POLL_INTERVAL_SECONDS)
