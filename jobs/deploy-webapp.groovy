@@ -496,7 +496,7 @@ def initializeGlobalsFromGithub() {
                "--name", "deploy-versions",
                "--dir", resultDir]);
       }
-      // See deploy/deploy_versions.py's compute_versions() for the keys.
+      // See deploy/deploy_versions.py's DeployVersions for the keys.
       def versions = new JsonSlurperClassic().parseText(
          readFile("${resultDir}/deploy-versions.json"));
 
