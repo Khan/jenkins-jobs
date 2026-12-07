@@ -470,9 +470,9 @@ def initializeGlobals() {
 
 // The GitHub Actions version of initializeGlobals(), which sets the same
 // globals.  Khan/webapp's deploy-webapp-pre-set-default.yml works them out
-// (with should_deploy.py and deploy/deploy_versions.py) and uploads them
-// as the deploy-versions artifact.  It only reads: GitHub workflows never
-// query buildmaster, so the waits on it below stay here.
+// (with should_deploy.py and deploy/compute_versions_for_deploy.py) and
+// uploads them as the versions-for-deploy artifact.  It only reads: GitHub
+// workflows never query buildmaster, so the waits on it below stay here.
 def initializeGlobalsFromGithub() {
    withTimeout('1h') {
       String runId = runGithubAction.dispatchAndWait(
@@ -485,7 +485,7 @@ def initializeGlobalsFromGithub() {
             services: params.SERVICES,
          ]);
 
-      String resultDir = "deploy-versions-${env.BUILD_NUMBER}";
+      String resultDir = "versions-for-deploy-${env.BUILD_NUMBER}";
       dir(resultDir) {
          deleteDir();
       }
@@ -493,12 +493,13 @@ def initializeGlobalsFromGithub() {
       withEnv(["GITHUB_TOKEN=${token}"]) {
          exec(["gh", "run", "download", runId,
                "-R", "Khan/webapp",
-               "--name", "deploy-versions",
+               "--name", "versions-for-deploy",
                "--dir", resultDir]);
       }
-      // See deploy/deploy_versions.py's DeployVersions for the keys.
+      // See VersionsForDeploy in deploy/compute_versions_for_deploy.py for
+      // the keys.
       def versions = new JsonSlurperClassic().parseText(
-         readFile("${resultDir}/deploy-versions.json"));
+         readFile("${resultDir}/versions-for-deploy.json"));
 
       SERVICES = versions.services;    // [] for a tools-only deploy
       NEW_VERSION = versions.new_version;
