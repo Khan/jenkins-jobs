@@ -42,6 +42,7 @@
 @Library("kautils")
 // Standard classes we use.
 import groovy.json.JsonBuilder;
+import groovy.json.JsonSlurperClassic;
 // Classes we use, under jenkins-jobs/src/.
 import org.khanacademy.Setup;
 // Vars we use, under jenkins-jobs/vars/.  This is just for documentation.
@@ -50,6 +51,7 @@ import org.khanacademy.Setup;
 //import vars.kaGit
 //import vars.logs
 //import vars.notify
+//import vars.runGithubAction
 //import vars.withSecrets
 //import vars.withTimeout
 //import vars.withVirtualenv
@@ -154,6 +156,21 @@ that are part of the same deploy.  Write-only; not used by this script.""",
     through 11. See https://jenkins.khanacademy.org/advanced-build-queue/
     for more information.""",
     "6"
+
+).addStringParam(
+    "GIT_TAG",
+    """Set by the buildmaster to the git tag merge-branches made for
+GIT_REVISION (not the gae- tag this deploy will push).  With
+USE_GITHUB_BRIDGE, we dispatch the GitHub Actions workflows at it, so they
+run as of the code being deployed.""",
+    ""
+
+).addBooleanParam(
+    "USE_GITHUB_BRIDGE",
+    """If true, work out the services and versions to deploy in GitHub
+Actions (Khan/webapp's deploy-webapp-pre-set-default.yml) rather than here.
+The rest of the deploy still runs here.  Needs GIT_TAG.""",
+    false
 
 ).apply();
 
@@ -451,6 +468,52 @@ def initializeGlobals() {
             VERSION_DICT[SERVICES[i]] = NEW_VERSION;  // I AM YELLING!
          }
       }
+   }
+}
+
+
+// The GitHub Actions version of initializeGlobals(), which sets the same
+// globals.  Khan/webapp's deploy-webapp-pre-set-default.yml works them out
+// (with should_deploy.py and deploy/compute_versions_for_deploy.py) and
+// uploads them as the versions-for-deploy artifact.  It only reads: GitHub
+// workflows never query buildmaster, so the waits on it below stay here.
+def initializeGlobalsFromGithub() {
+   withTimeout('1h') {
+      String runId = runGithubAction.dispatchAndWait(
+         repo: "Khan/webapp",
+         workflow: "deploy-webapp-pre-set-default.yml",
+         // The workflow, and the scripts it runs, as of this deploy.
+         ref: params.GIT_TAG,
+         inputs: [
+            git_revision: params.GIT_REVISION,
+            services: params.SERVICES,
+         ]);
+
+      String resultDir = "versions-for-deploy-${env.BUILD_NUMBER}";
+      dir(resultDir) {
+         deleteDir();
+      }
+      String token = withSecrets.getGithubActionsToken();
+      withEnv(["GITHUB_TOKEN=${token}"]) {
+         exec(["gh", "run", "download", runId,
+               "-R", "Khan/webapp",
+               "--name", "versions-for-deploy",
+               "--dir", resultDir]);
+      }
+      // See VersionsForDeploy in deploy/compute_versions_for_deploy.py for
+      // the keys.
+      def versions = new JsonSlurperClassic().parseText(
+         readFile("${resultDir}/versions-for-deploy.json"));
+
+      SERVICES = versions.services;    // [] for a tools-only deploy
+      NEW_VERSION = versions.new_version;
+      DEPLOY_URL = versions.deploy_url;
+      GIT_TAG = versions.git_tag;
+      ROLLBACK_TO = versions.rollback_to;
+      VERSION_DICT = versions.version_dict;
+      echo("Deploying to the following services: ${SERVICES.join(', ')}");
+      echo("New version ${NEW_VERSION}; rolling back to ${ROLLBACK_TO} " +
+           "if the deploy fails.");
    }
 }
 
@@ -836,9 +899,10 @@ def finishWithFailureNoRollback(why) {
    }
 
     _alert(alertMsgs.FAILED_WITHOUT_ROLLBACK,
-           [version: GIT_TAG,
+           // Both null if we failed before working out the versions.
+           [version: GIT_TAG ?: params.GIT_REVISION,
             branch: REVISION_DESCRIPTION,
-            services: SERVICES.join(', '),
+            services: (SERVICES ?: []).join(', '),
             why: why]);
     env.SENT_TO_SLACK = '1';
 }
@@ -918,6 +982,10 @@ def finishWithFailure(why) {
 }
 
 
+// The bridge needs GIT_TAG to dispatch at; without it (a manual run, say)
+// we do it all here, as build-webapp does.
+useGithub = params.USE_GITHUB_BRIDGE && params.GIT_TAG;
+
 // We do promotes on master, to ease debugging and such.  Promote isn't
 // CPU-bound, and we can have only one at a time, so it's not a problem.
 onMaster('4h') {
@@ -932,17 +1000,25 @@ onMaster('4h') {
                          what: 'deploy-webapp']]) {
       try {
          stage("Merging in master") {
+            // Still needed with the bridge: everything after the
+            // set-default prompt runs here, in this checkout.
             mergeFromMaster();
          }
          stage("Initializing globals") {
-            withVirtualenv.python3() {
-               initializeGlobals();
+            if (useGithub) {
+               initializeGlobalsFromGithub();
+            } else {
+               withVirtualenv.python3() {
+                  initializeGlobals();
+               }
             }
          }
       } catch (e) {
             echo("FATAL ERROR merging in master: ${e}");
-            withVirtualenv.python3() {
-               finishWithFailure(e.toString());
+            // Before alertMsgs is loaded, notify()'s own failure message
+            // is all we can send.
+            if (alertMsgs) {
+               finishWithFailureNoRollback(e.toString());
             }
             throw e;
       }
