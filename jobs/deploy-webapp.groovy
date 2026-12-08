@@ -989,20 +989,10 @@ onMaster('4h') {
          }
       } catch (e) {
             echo("FATAL ERROR merging in master: ${e}");
-            if (useGithub) {
-               // Nothing has changed in prod yet, so there's nothing to
-               // roll back.  (Without the bridge we still call
-               // finishWithFailure(), which tries a rollback with
-               // ROLLBACK_TO unset; see INFRA-11012.)  If we failed
-               // before loading alertMsgs, notify()'s own failure message
-               // is all we can send.
-               if (alertMsgs) {
-                  finishWithFailureNoRollback(e.toString());
-               }
-            } else {
-               withVirtualenv.python3() {
-                  finishWithFailure(e.toString());
-               }
+            // Before alertMsgs is loaded, notify()'s own failure message
+            // is all we can send.
+            if (alertMsgs) {
+               finishWithFailureNoRollback(e.toString());
             }
             throw e;
       }
