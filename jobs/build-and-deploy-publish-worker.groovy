@@ -18,7 +18,6 @@ import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
 // Classes we use, under jenkins-jobs/src/.
 import org.khanacademy.Setup;
 // Vars we use, under jenkins-jobs/vars/.  This is just for documentation.
-//import vars.exec
 //import vars.kaGit
 //import vars.notify
 //import vars.onWorker
@@ -88,45 +87,48 @@ def buildImage() {
     // Prune docker images before building if under 1.5GB of disk space.
     sh('[ $(df -BM --output=avail . | tr -cd 0-9) -gt 1500 ] || docker image prune -af');
 
-    def buildOutput;
+    def publishVersion = null;
     dir("webapp") {
         if (params.VALIDATE_COMMIT) {
             sh("services/content-editing/publish/tools/validate_commit_for_publish.sh");
         }
-        buildOutput = exec.outputOf(["env", "ZND_NAME=${params.ZND_NAME}", "services/content-editing/publish/tools/build_publish_image.sh"]);
-    }
-    echo("For how to use this image, see");
-    echo(PUBLISH_DOCS);
+        def buildOutput = exec.outputOf(["env", "ZND_NAME=${params.ZND_NAME}", "services/content-editing/publish/tools/build_publish_image.sh"]);
+        echo("For how to use this image, see");
+        echo("https://khanacademy.atlassian.net/wiki/spaces/CP/pages/299204611/Publish+Process+Technical+Documentation");
 
-    def matcher = (buildOutput =~ /export PUBLISH_VERSION=([\w.-]+)/);
-    def publishVersion = matcher ? matcher[0][1] : null;
-    matcher = null;
+        echo("Before proceeding, check that the publish queue is quiet at");
+        echo("https://www.khanacademy.org/devadmin/publish");
+        echo("Proceeding disables publish: let #content-kitchen and #international know.");
+        // Handle input with graceful abort handling
+        def shouldDeploy = false;
+        try {
+            // If they say 'no' to this, it aborts the rest of the job.
+            // If they say 'yes', then control flow continues.
+            input("Deploy to production?");
+            shouldDeploy = true;
+        } catch (FlowInterruptedException e) {
+            echo("Deploy to production was cancelled by user.");
+            echo("Image was built successfully but not deployed to production.");
+            return; // Exit gracefully without deploying
+        }
 
-    echo("Before proceeding, check that the publish queue is quiet at");
-    echo("https://www.khanacademy.org/devadmin/publish");
-    echo("Proceeding disables publish: let #content-kitchen and #international know.");
-    try {
-        // If they say 'no' to this, it aborts the rest of the job.
-        // If they say 'yes', then control flow continues.
-        input("Deploy ${publishVersion ?: 'this image'} to production?");
-    } catch (FlowInterruptedException e) {
-        echo("Deploy to production was cancelled by user.");
-        echo("Image was built successfully but not deployed to production.");
-        return null;
-    }
+        if (!shouldDeploy) {
+            return; // This shouldn't happen, but just in case
+        }
 
-    if (!publishVersion) {
-        notify.fail("Could not extract PUBLISH_VERSION from build_publish_image.sh output");
+        def matcher = (buildOutput =~ /export PUBLISH_VERSION=([\w.-]+)/);
+        publishVersion = matcher ? matcher[0][1] : null;
+        matcher = null;
+        if (!publishVersion) {
+            notify.fail("Could not extract PUBLISH_VERSION from build_publish_image.sh output");
+        }
+
+        def deployerEmail = params.DEPLOYER_EMAIL;
+        if (!deployerEmail || !deployerEmail.endsWith("@khanacademy.org")) {
+            notify.fail("Could not determine a valid deployer email. DEPLOYER_EMAIL is missing or is a @khanacademy.org address: ${deployerEmail}");
+        }
     }
     return publishVersion;
-}
-
-def deployerEmail() {
-    def deployerEmail = params.DEPLOYER_EMAIL;
-    if (!deployerEmail || !deployerEmail.endsWith("@khanacademy.org")) {
-        notify.fail("Could not determine a valid deployer email. DEPLOYER_EMAIL is missing or is a @khanacademy.org address: ${deployerEmail}");
-    }
-    return deployerEmail;
 }
 
 def testLocales() {
@@ -138,12 +140,13 @@ def testLocales() {
 }
 
 // Run one phase of the update script, in the webapp dir, and return its
-// exit status.  PUBLISH_VERSION must have been set by then.
+// exit status.  buildImage() must have set PUBLISH_VERSION and checked
+// DEPLOYER_EMAIL by then.
 def updateScript(subcommand, extraArgs) {
     def cmd = [UPDATE_BINARY, subcommand,
                "--yes-really-update-publish-worker-in-production",
                "--publish-image-version=${PUBLISH_VERSION}",
-               "--deployer-email=${deployerEmail()}"] + extraArgs;
+               "--deployer-email=${params.DEPLOYER_EMAIL}"] + extraArgs;
     return dir("webapp") {
         ansiColor('xterm') {
             return exec.statusOf(cmd);
