@@ -70,7 +70,6 @@ UPDATE_SCRIPT = "services/content-editing/cmd/update-publish-worker/main.go";
 UPDATE_BINARY = "genfiles/update-publish-worker";
 // Paths are relative to the webapp checkout.
 STATE_FILE = "genfiles/update-publish-worker-state.json";
-DIFF_DIR = "genfiles/update-publish-worker-diffs";
 // The exit status of `verify` when the snapshot changed, as opposed to the
 // script failing.  Keep in sync with snapshotChangedExitCode in
 // webapp's services/content-editing/cmd/update-publish-worker/main.go.
@@ -163,7 +162,6 @@ def mustUpdateScript(subcommand, extraArgs) {
 def prepare(publishVersion) {
     dir("webapp") {
         exec(["go", "build", "-o", UPDATE_BINARY, UPDATE_SCRIPT]);
-        sh("rm -rf ${exec.shellEscape(DIFF_DIR)}");
     }
     mustUpdateScript("prepare", [
         "--publish-image-version=${publishVersion}",
@@ -177,7 +175,7 @@ def prepare(publishVersion) {
 // to go on or roll back; if the publish itself failed, ask whether to roll
 // back.
 def verifyLocale(locale) {
-    def rc = updateScript("verify", ["--locale=${locale}", "--diff-dir=${DIFF_DIR}"]);
+    def rc = updateScript("verify", ["--locale=${locale}"]);
     if (rc == 0) {
         return;
     }
@@ -185,11 +183,6 @@ def verifyLocale(locale) {
     def message;
     def choices;
     if (rc == SNAPSHOT_CHANGED_EXIT_CODE) {
-        // Keep the full diff around even when it was too long for the console.
-        dir("webapp") {
-            archiveArtifacts(artifacts: "${DIFF_DIR}/${locale}.tar.gz",
-                             allowEmptyArchive: true);
-        }
         echo("NOTE: You may need to refresh this browser tab to see proper diff colorization");
         message = ("The ${locale} snapshot changed with the new publish " +
                    "worker; see the diff above.  Were these changes expected?");
