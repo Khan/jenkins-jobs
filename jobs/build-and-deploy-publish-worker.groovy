@@ -1,16 +1,9 @@
 // Pipeline job that creates a new dockerfile image for the publish-worker,
-// uploads it to our docker container-registry, and (optionally) deploys
-// it to the publish-worker VM.
+// and uploads it to our docker container-registry.
 //
-// The deploy runs webapp's update-publish-worker script in phases:
-// `prepare` disables publish, queues "before" empty publishes on the old
-// image and swaps the containers to the new one; then for each test
-// locale, `verify` queues an empty publish on the new image and compares
-// the two snapshots.  If a snapshot changed, the diff is printed in the
-// console (via publish-git) and the job asks whether the change was
-// expected: proceed to the next locale, or stop (leaving publish disabled
-// and the new containers running, for a manual rollback).  Once every
-// locale is verified, `finish` re-enables publish.
+// If deploying it too, the job runs webapp's update-publish-worker script
+// in phases, and if a test locale's snapshot changed on the new image it
+// shows the diff and asks whether to proceed before going on.
 
 // The Jenkins "interrupt" exception: for failFast and user interrupt
 import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
@@ -51,19 +44,10 @@ someone else's publish-deploy on purpose.""",
     "DEPLOYER_EMAIL",
     """Your @khanacademy.org email address is required if deploying the newly built publish-worker image to production.""",
     ""
-
-).addStringParam(
-    "TEST_LOCALES",
-    """Comma-separated KA locales to test the new image with, in order.  Each
-gets an empty publish before and after the update, and the two snapshots
-are compared.  If a snapshot changed, the job shows the diff and asks
-whether to proceed.""",
-    "lol,nb,es,en"
 ).apply();
 
 currentBuild.displayName = "${currentBuild.displayName} (${params.GIT_REVISION})";
 
-UPDATE_SCRIPT = "services/content-editing/cmd/update-publish-worker/main.go";
 // Where we build the update script to, relative to the webapp checkout.
 // `go run` would exit 1 whatever the script's own exit status, and we need
 // to tell SNAPSHOT_CHANGED_EXIT_CODE apart from a failure.
@@ -74,6 +58,9 @@ UPDATE_BINARY = "genfiles/update-publish-worker";
 SNAPSHOT_CHANGED_EXIT_CODE = 3;
 
 PUBLISH_DOCS = "https://khanacademy.atlassian.net/wiki/spaces/CP/pages/299204611/Publish+Process+Technical+Documentation";
+
+// The locales to test the new image with, in ascending order of importance.
+TEST_LOCALES = ["lol", "nb", "es", "en"];
 
 def setupWebapp() {
     withTimeout('1h') {
@@ -97,9 +84,6 @@ def buildImage() {
         echo("For how to use this image, see");
         echo("https://khanacademy.atlassian.net/wiki/spaces/CP/pages/299204611/Publish+Process+Technical+Documentation");
 
-        echo("Before proceeding, check that the publish queue is quiet at");
-        echo("https://www.khanacademy.org/devadmin/publish");
-        echo("Proceeding disables publish: let #content-kitchen and #international know.");
         // Handle input with graceful abort handling
         def shouldDeploy = false;
         try {
@@ -132,14 +116,6 @@ def buildImage() {
     return publishVersion;
 }
 
-def testLocales() {
-    def locales = params.TEST_LOCALES.split(",").collect { it.trim() }.findAll { it };
-    if (!locales) {
-        notify.fail("TEST_LOCALES must name at least one locale");
-    }
-    return locales;
-}
-
 // Run one phase of the update script, in the webapp dir, and return its
 // exit status.  buildImage() must have set PUBLISH_VERSION and checked
 // DEPLOYER_EMAIL by then.
@@ -164,11 +140,12 @@ def mustUpdateScript(subcommand, extraArgs) {
 
 def prepare() {
     dir("webapp") {
-        exec(["go", "build", "-o", UPDATE_BINARY, UPDATE_SCRIPT]);
+        exec(["go", "build", "-o", UPDATE_BINARY,
+              "services/content-editing/cmd/update-publish-worker/main.go"]);
     }
     mustUpdateScript("prepare", [
         "--publish-image-version-including-master",
-        "--test-locales"] + testLocales());
+        "--test-locales"] + TEST_LOCALES);
 }
 
 // Queue an empty publish for `locale` on the new image and compare it with
@@ -226,7 +203,7 @@ onWorker("build-worker", "4h") {
         stage("Preparing publish worker") {
             prepare();
         }
-        for (def locale in testLocales()) {
+        for (def locale in TEST_LOCALES) {
             stage("Verifying ${locale}") {
                 verifyLocale(locale);
             }
@@ -234,7 +211,6 @@ onWorker("build-worker", "4h") {
         stage("Enabling publish") {
             mustUpdateScript("finish", []);
         }
-        echo("Publish is enabled again: let #content-kitchen and #international know.");
         echo("For additional information about the publish worker deploy script, see");
         echo("https://khanacademy.atlassian.net/wiki/spaces/CP/pages/3566764137/Publish+Worker+Automated+Deploy");
     }
