@@ -8,8 +8,9 @@
 // locale, `verify` queues an empty publish on the new image and compares
 // the two snapshots.  If a snapshot changed, the diff is printed in the
 // console (via publish-git) and the job asks whether the change was
-// expected: proceed to the next locale, or roll back to the previous
-// containers.  Once every locale is verified, `finish` re-enables publish.
+// expected: proceed to the next locale, or stop (leaving publish disabled
+// and the new containers running, for a manual rollback).  Once every
+// locale is verified, `finish` re-enables publish.
 
 // The Jenkins "interrupt" exception: for failFast and user interrupt
 import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException
@@ -105,6 +106,9 @@ def buildImage() {
     def publishVersion = matcher ? matcher[0][1] : null;
     matcher = null;
 
+    echo("Before proceeding, check that the publish queue is quiet at");
+    echo("https://www.khanacademy.org/devadmin/publish");
+    echo("Proceeding disables publish: let #content-kitchen and #international know.");
     try {
         // If they say 'no' to this, it aborts the rest of the job.
         // If they say 'yes', then control flow continues.
@@ -171,62 +175,47 @@ def prepare(publishVersion) {
 
 // Queue an empty publish for `locale` on the new image and compare it with
 // the "before" one.  If the snapshot changed, show the diff and ask whether
-// to go on or roll back; if the publish itself failed, ask whether to roll
-// back.
+// to go on.
 def verifyLocale(locale) {
     def rc = updateScript("verify", ["--locale=${locale}", "--diff-dir=${DIFF_DIR}"]);
     if (rc == 0) {
         return;
     }
-
-    def message;
-    def choices;
-    if (rc == SNAPSHOT_CHANGED_EXIT_CODE) {
-        // Keep the full diff around even when it was too long for the console.
-        dir("webapp") {
-            archiveArtifacts(artifacts: "${DIFF_DIR}/${locale}.tar.gz",
-                             allowEmptyArchive: true);
-        }
-        echo("NOTE: You may need to refresh this browser tab to see proper diff colorization");
-        message = ("The ${locale} snapshot changed with the new publish " +
-                   "worker; see the diff above.  Were these changes expected?");
-        choices = "Proceed: the diff is expected\nRoll back to the previous publish worker";
-    } else {
-        message = ("Verifying the ${locale} publish failed (exit code ${rc}); " +
-                   "see the output above.  Publish is still disabled and the " +
-                   "new publish worker is still running.");
-        choices = "Roll back to the previous publish worker\nLeave the new publish worker running and fail";
+    def stillRunning = ("Publish is still disabled and the new publish worker " +
+                        "is still running: see the rollback procedure in " +
+                        "${PUBLISH_DOCS}");
+    if (rc != SNAPSHOT_CHANGED_EXIT_CODE) {
+        notify.fail("Verifying the ${locale} publish failed (exit code ${rc}); " +
+                    "see the output above.  ${stillRunning}");
     }
+
+    // Keep the full diff around even when it was too long for the console.
+    dir("webapp") {
+        archiveArtifacts(artifacts: "${DIFF_DIR}/${locale}.tar.gz",
+                         allowEmptyArchive: true);
+    }
+    echo("NOTE: You may need to refresh this browser tab to see proper diff colorization");
 
     def answer;
     try {
         answer = input(
-            message: message,
+            message: ("The ${locale} snapshot changed with the new publish " +
+                      "worker; see the diff above.  Were these changes expected?"),
             parameters: [choice(
                 name: "ACTION",
-                choices: choices,
-                description: ("Rolling back stops the new containers, restarts the " +
-                              "previous ones and re-enables publish.  Locales verified " +
-                              "so far keep the content version the new worker published.")
+                choices: "Proceed: the diff is expected\nStop: the diff is wrong",
+                description: ("Stopping leaves publish disabled and the new publish " +
+                              "worker running, so you can roll back by hand.")
             )]);
     } catch (FlowInterruptedException e) {
-        echo("Aborted while reviewing ${locale}.  Publish is still " +
-             "disabled and the new publish worker is still running: re-run " +
-             "this job, or see the rollback procedure in ${PUBLISH_DOCS}");
+        echo("Aborted while reviewing ${locale}.  ${stillRunning}");
         throw e;
     }
 
-    if (answer.startsWith("Roll back")) {
-        echo("Rolling back to the previous publish worker...");
-        mustUpdateScript("rollback", []);
-        notify.fail("Rolled back to the previous publish worker after verifying " +
-                    "${locale}.  Publish is enabled again.");
-    } else if (answer.startsWith("Proceed")) {
+    if (answer.startsWith("Proceed")) {
         echo("Proceeding: the ${locale} snapshot diff was accepted.");
     } else {
-        notify.fail("Verifying the ${locale} publish failed.  Publish is still " +
-                    "disabled and the new publish worker is still running: see " +
-                    "the rollback procedure in ${PUBLISH_DOCS}");
+        notify.fail("The ${locale} snapshot diff was rejected.  ${stillRunning}");
     }
 }
 
@@ -253,6 +242,7 @@ onWorker("build-worker", "4h") {
         stage("Enabling publish") {
             mustUpdateScript("finish", []);
         }
+        echo("Publish is enabled again: let #content-kitchen and #international know.");
         echo("For additional information about the publish worker deploy script, see");
         echo("https://khanacademy.atlassian.net/wiki/spaces/CP/pages/3566764137/Publish+Worker+Automated+Deploy");
     }
