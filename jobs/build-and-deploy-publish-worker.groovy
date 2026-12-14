@@ -65,12 +65,10 @@ whether to proceed.""",
 currentBuild.displayName = "${currentBuild.displayName} (${params.GIT_REVISION})";
 
 UPDATE_SCRIPT = "services/content-editing/cmd/update-publish-worker/main.go";
-// Where we build the update script to.  `go run` would exit 1 whatever the
-// script's own exit status, and we need to tell SNAPSHOT_CHANGED_EXIT_CODE
-// apart from a failure.
+// Where we build the update script to, relative to the webapp checkout.
+// `go run` would exit 1 whatever the script's own exit status, and we need
+// to tell SNAPSHOT_CHANGED_EXIT_CODE apart from a failure.
 UPDATE_BINARY = "genfiles/update-publish-worker";
-// Paths are relative to the webapp checkout.
-STATE_FILE = "genfiles/update-publish-worker-state.json";
 // The exit status of `verify` when the snapshot changed, as opposed to the
 // script failing.  Keep in sync with snapshotChangedExitCode in
 // webapp's services/content-editing/cmd/update-publish-worker/main.go.
@@ -141,11 +139,12 @@ def testLocales() {
 }
 
 // Run one phase of the update script, in the webapp dir, and return its
-// exit status.
+// exit status.  PUBLISH_VERSION must have been set by then.
 def updateScript(subcommand, extraArgs) {
     def cmd = [UPDATE_BINARY, subcommand,
-               "--state-file=${STATE_FILE}",
-               "--yes-really-update-publish-worker-in-production"] + extraArgs;
+               "--yes-really-update-publish-worker-in-production",
+               "--publish-image-version=${PUBLISH_VERSION}",
+               "--deployer-email=${deployerEmail()}"] + extraArgs;
     return dir("webapp") {
         ansiColor('xterm') {
             return exec.statusOf(cmd);
@@ -160,14 +159,12 @@ def mustUpdateScript(subcommand, extraArgs) {
     }
 }
 
-def prepare(publishVersion) {
+def prepare() {
     dir("webapp") {
         exec(["go", "build", "-o", UPDATE_BINARY, UPDATE_SCRIPT]);
     }
     mustUpdateScript("prepare", [
-        "--publish-image-version=${publishVersion}",
         "--publish-image-version-including-master",
-        "--deployer-email=${deployerEmail()}",
         "--test-locales"] + testLocales());
 }
 
@@ -217,15 +214,14 @@ onWorker("build-worker", "4h") {
         stage("Initializing webapp") {
             setupWebapp();
         }
-        def publishVersion;
         stage("Building image") {
-            publishVersion = buildImage();
+            PUBLISH_VERSION = buildImage();
         }
-        if (!publishVersion) {
+        if (!PUBLISH_VERSION) {
             return;
         }
         stage("Preparing publish worker") {
-            prepare(publishVersion);
+            prepare();
         }
         for (def locale in testLocales()) {
             stage("Verifying ${locale}") {
