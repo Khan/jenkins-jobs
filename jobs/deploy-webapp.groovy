@@ -22,10 +22,9 @@
 //    for an uptick in errors during or after the traffic migration to the new
 //    default.
 //
-// 4. After all traffic migrations to the new default have completed, run
-//    end-to-end tests again (aka second smoke) now that our new version(s) are
-//    default. This can catch errors that only occur on a khanacdemy.org
-//    domain.
+// 4. After all traffic migrations to the new default have completed,
+//    buildmaster starts the post-deploy end-to-end tests against
+//    khanacademy.org. They run on their own and don't hold up the deploy.
 //
 // 5. Prompt the user to either finish up or abort. Unattended deploys will
 //    automatically abort if there were failures and will automatically finish
@@ -523,15 +522,9 @@ def _manualSmokeTestCheck(job){
               "you must manually confirm that your ${job} is done and all tests " +
               "have passed!\n\n")
 
-   if (job == 'first-smoke-test') {
-      msg += ("If you haven't aleady started these tests after your build ended, " +
-              "go to https://jenkins.khanacademy.org/job/deploy/job/e2e-test/" +
-              "build?URL=${DEPLOY_URL} to kick off your smoke tests.\n\n")
-   } else {
-      msg += ("If you haven't aleady started these tests after default was set, " +
-              "go to https://jenkins.khanacademy.org/job/deploy/job/e2e-test/build " +
-              "to kick off your smoke tests (you can just use the default URL).\n\n")
-   }
+   msg += ("If you haven't aleady started these tests after your build ended, " +
+           "go to https://jenkins.khanacademy.org/job/deploy/job/e2e-test/" +
+           "build?URL=${DEPLOY_URL} to kick off your smoke tests.\n\n")
    msg += ("Then after your tests have passed (don't worry there's usually time " +
           "for at least one retry), click Proceed to continue with your deploy.")
    // We've given up to 60m to confirm smoke tests have passed. In
@@ -1081,9 +1074,8 @@ onMaster('4h') {
                   }
                }
             }
-            // Unlike above, we do not need to verify second smoke tests
-            // have finished. Buildmaster does that for us before prompting
-            // a deployer to finish up.
+            // Unlike above, there are no smoke tests to wait for here: the
+            // post-deploy run doesn't gate finish-up.
             stage("Await finish-up confirmation") {
                verifyPromptConfirmed("finish-up");
             }

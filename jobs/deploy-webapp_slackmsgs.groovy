@@ -121,19 +121,6 @@ SETTING_DEFAULT = [
 ];
 
 
-VERSION_NOT_CHANGED = [
-   "severity": "warning",
-   "simpleMessage": true,
-   "text": _textWrap("""\
-I've gotten bored waiting for the version to start changing.
-Something may be wrong; in any case, after it changes,
-you'll need to start the
-<https://jenkins.khanacademy.org/job/deploy/job/e2e-test/build|smoke tests>
-yourself, or abort.
-"""),
-];
-
-
 FAILED_MERGE_TO_MASTER = [
    "severity": "error",
    "text": _textWrap("""\

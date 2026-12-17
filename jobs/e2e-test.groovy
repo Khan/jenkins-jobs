@@ -37,9 +37,9 @@ new Setup(steps
    """How this run participates in a deploy:
 <ul>
   <li> <b>auto</b>: derive the run from URL — the production URL means
-       the blocking second-smoke-test (e2e mode prod-only), anything
-       else the first-smoke-test (e2e mode non-default). This is the
-       longstanding default behavior. </li>
+       the post-deploy run (below), anything else the first-smoke-test
+       (e2e mode non-default). There is no blocking second smoke test any
+       more (INFRA-11174). </li>
   <li> <b>post-deploy</b>: the fire-and-forget per-deploy
        verification run against production (the post-deploy target
        group). Does NOT report to buildmaster: nothing gates on it
@@ -213,21 +213,20 @@ def _pullWebapp() {
    kaGit.safeSyncToOrigin("git@github.com:Khan/webapp", GIT_SHA1, [], force=true);
 }
 
-// Determines which run this is. In auto mode we derive it from the URL:
-// production means the blocking second smoke test, anything else the first
-// smoke test. The async run also targets production, so it can never be
-// derived from the URL and is requested explicitly via E2E_RUN_MODE.
-IS_ASYNC = (params.E2E_RUN_MODE == "post-deploy");
+// Determines which run this is. A run against production is always the
+// async post-deploy run, whether buildmaster asked for it via E2E_RUN_MODE or
+// someone started it by hand (or from emergency-rollback) with the default
+// URL. The blocking second smoke test (e2e mode prod-only) is gone
+// (INFRA-11174), so nothing may start it. Anything else is the first smoke
+// test.
 IS_PRODUCTION = (E2E_URL == "https://www.khanacademy.org");
-E2E_RUN_TYPE = IS_PRODUCTION ? "second-smoke-test" : "first-smoke-test";
-E2E_MODE = IS_ASYNC ? "post-deploy"
-                    : (IS_PRODUCTION ? "prod-only" : "non-default");
+IS_ASYNC = (params.E2E_RUN_MODE == "post-deploy" || IS_PRODUCTION);
+E2E_RUN_TYPE = "first-smoke-test";
+E2E_MODE = IS_ASYNC ? "post-deploy" : "non-default";
 
 // The async run is fire-and-forget: nothing in buildmaster gates on it, so it
-// gets no buildmaster block at all. (It must not report as E2E_RUN_TYPE
-// either: buildmaster routes job results by `what` alone, and a
-// "second-smoke-test" report from this run would corrupt the blocking
-// smoke test's state machine. INFRA-11174.)
+// gets no buildmaster block at all. (Buildmaster routes job results by `what`
+// alone, so a report from this run would land on the first smoke test.)
 NOTIFY_OPTIONS = [slack: [channel: params.SLACK_CHANNEL,
                           thread: params.SLACK_THREAD,
                           sender: 'Testing Turtle',
