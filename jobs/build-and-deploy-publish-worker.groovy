@@ -193,8 +193,12 @@ def verifyLocale(locale) {
     if (answer.startsWith("Roll back")) {
         echo("Rolling back to the previous publish worker...");
         mustUpdateScript("rollback", []);
+        // The verify publishes went live on the new worker.
+        def published = TEST_LOCALES.take(TEST_LOCALES.indexOf(locale) + 1).join(", ");
         notify.fail("Rolled back to the previous publish worker after verifying " +
-                    "${locale}; publish is enabled again.");
+                    "${locale}; publish is enabled again.  The new worker " +
+                    "published ${published} while it was live, so you may want " +
+                    "to re-publish those locales.");
     } else if (answer.startsWith("Proceed")) {
         echo("Proceeding: the ${locale} snapshot diff was accepted.");
     } else {
