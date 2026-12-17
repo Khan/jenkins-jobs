@@ -160,7 +160,11 @@ def verifyLocale(locale) {
 
     def message;
     def choices;
+    // A failed publish may still be queued (e.g. the new image crashed on
+    // it); only the restored containers can run it, so don't wait for it.
+    def rollbackArgs = ["--skip-queue-wait"];
     if (rc == SNAPSHOT_CHANGED_EXIT_CODE) {
+        rollbackArgs = [];
         echo("NOTE: You may need to refresh this browser tab to see proper diff colorization");
         message = ("The ${locale} snapshot changed with the new publish " +
                    "worker; see the diff above.  Were these changes expected?");
@@ -192,7 +196,7 @@ def verifyLocale(locale) {
 
     if (answer.startsWith("Roll back")) {
         echo("Rolling back to the previous publish worker...");
-        mustUpdateScript("rollback", []);
+        mustUpdateScript("rollback", rollbackArgs);
         // The verify publishes went live on the new worker.
         def published = TEST_LOCALES.take(TEST_LOCALES.indexOf(locale) + 1).join(", ");
         notify.fail("Rolled back to the previous publish worker after verifying " +
