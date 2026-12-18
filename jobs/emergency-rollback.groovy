@@ -196,13 +196,13 @@ def run(Boolean useGithub) {
          }
       }
    }
-   // Let's kick off the e2e tests again to make sure everything is
-   // working ok.
+   // Let's kick off the post-deploy e2e tests against production to make
+   // sure everything is working ok.
    if (!params.DRY_RUN) {
       build(job: '../deploy/e2e-test',
             parameters: [
                string(name: 'SLACK_CHANNEL', value: "#1s-and-0s-deploys"),
-               string(name: 'TEST_TYPE', value: "deploy"),
+               string(name: 'E2E_RUN_MODE', value: "post-deploy"),
             ]);
    } else {
       echo("Would run deploy/e2e-test job on master.");
