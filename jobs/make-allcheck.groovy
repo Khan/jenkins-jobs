@@ -1,6 +1,6 @@
 // The pipeline job to run the full suite of webapp tests.
 //
-// This just calls a few other jobs in order to do the running.
+// This just calls the webapp-test job to do the running.
 
 @Library("kautils")
 // Classes we use, under jenkins-jobs/src/.
@@ -53,20 +53,6 @@ def runAllTests() {
           ]);
 }
 
-def runSmokeTests() {
-    build(job: '../deploy/e2e-test',
-          parameters: [
-             string(name: 'SLACK_CHANNEL', value: "#qa-log"),
-             string(name: 'GIT_REVISION', value: params.GIT_REVISION),
-            // It takes about 15 minutes to run all the e2e tests when
-            // using the default of 20 workers.  There's no need for
-            // us to finish way before the parallel unittest-run does,
-            // though, and that one takes ~65 minutes.  So let's just
-            // run 5 workers instead, so we take about an hour.
-            string(name: 'NUM_WORKER_MACHINES', value: "5"),
-          ]);
-}
-
 onMaster('5h') {
    // We want to notify that make-allcheck started, but don't need to
    // notify how it did because the sub-jobs will each notify
@@ -77,10 +63,7 @@ onMaster('5h') {
       // We need this only to get the secrets to send to slack/asana/etc
       // when there are failures.
 
-      parallel([
-         "webapp-test": { runAllTests(); },
-         "smoke-tests": { runSmokeTests(); },
-      ])
+      runAllTests();
 
    }
 }
