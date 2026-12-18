@@ -121,7 +121,21 @@ Defaults to GIT_REVISION.""",
 ).addStringParam(
    "BUILDMASTER_DEPLOY_ID",
    """Set by the buildmaster, can be used by scripts to associate jobs
-that are part of the same deploy.  Write-only; not used by this script.""",
+that are part of the same deploy.  Passed to the E2E workflow, which puts
+it on the run's test result events.""",
+   ""
+
+).addStringParam(
+   "DEPLOY_VERSION",
+   """Set by the buildmaster: the version the deploy ships.  Passed to the
+E2E workflow, which puts it on the run's test result events.""",
+   ""
+
+).addStringParam(
+   "DEPLOY_SERVICES",
+   """Set by the buildmaster: the services the deploy ships,
+comma-separated.  Passed to the E2E workflow, which puts them on the run's
+test result events.""",
    ""
 
 ).addBooleanParam(
@@ -260,6 +274,22 @@ onWorker(WORKER_TYPE, '5h') {     // timeout
                   "--url=${params.URL}",
                   "--ka-e2e-mode=${E2E_MODE}"
                ];
+               // The deploy the run belongs to, for its test result events
+               // (FEI-9141).  Buildmaster sends "TODO" when it has no
+               // deploy ID.  Older webapp revisions ignore these flags.
+               if (params.BUILDMASTER_DEPLOY_ID &&
+                   params.BUILDMASTER_DEPLOY_ID != "TODO") {
+                  githubWorkflowArgs += [
+                     "--deploy-id=${params.BUILDMASTER_DEPLOY_ID}"];
+               }
+               if (params.DEPLOY_VERSION) {
+                  githubWorkflowArgs += [
+                     "--deploy-version=${params.DEPLOY_VERSION}"];
+               }
+               if (params.DEPLOY_SERVICES) {
+                  githubWorkflowArgs += [
+                     "--deploy-services=${params.DEPLOY_SERVICES}"];
+               }
                if (params.POST_RESULTS_TO_SLACK) {
                   githubWorkflowArgs += [
                      "--channel=${params.SLACK_CHANNEL}",
